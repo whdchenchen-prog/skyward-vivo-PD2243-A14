@@ -183,7 +183,10 @@ impl Canvas {
     /// first canvases drawn on to take without the kernel mapping it a page
     /// at a time as they are.
     pub fn keep_ready(w: u32, h: u32, n: usize) {
-        let canvases = Vec::from_fn(n, |_| Canvas::new(w, h));
+        let mut canvases = Vec::with_capacity(n);
+        for _ in 0..n {
+            canvases.push(Canvas::new(w, h));
+        }
         drop(canvases);
     }
 

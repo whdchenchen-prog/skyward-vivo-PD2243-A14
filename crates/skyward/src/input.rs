@@ -52,10 +52,11 @@ fn gone(e: &io::Error) -> bool {
     e.raw_os_error() == Some(libc::ENODEV)
 }
 
-/// Slot 0's value of a multitouch axis. The kernel keeps multitouch values
-/// per slot, apart from the axis state the ABS queries return, and hands
-/// them out through EVIOCGMTSLOTS: the axis code, then one value per slot.
-fn slot0_value(dev: &RawDevice, axis: AbsoluteAxisCode, slots: usize) -> io::Result<i32> {
+/// Every slot's value of a multitouch axis. The kernel keeps multitouch
+/// values per slot, apart from the axis state the ABS queries return, and
+/// hands them out through EVIOCGMTSLOTS: the axis code, then one value per
+/// slot.
+fn slot_values(dev: &RawDevice, axis: AbsoluteAxisCode, slots: usize) -> io::Result<Vec<i32>> {
     let mut buf = vec![0i32; 1 + slots];
     buf[0] = i32::from(axis.0);
     // _IOC(_IOC_READ, 'E', 0x0a, size)
@@ -63,18 +64,26 @@ fn slot0_value(dev: &RawDevice, axis: AbsoluteAxisCode, slots: usize) -> io::Res
     if unsafe { libc::ioctl(dev.as_raw_fd(), request as _, buf.as_mut_ptr()) } < 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(buf[1])
+    Ok(buf[1..].to_vec())
 }
 
-/// The direct-touch panel. Only the first finger is followed (multitouch
-/// protocol B, slot 0).
+/// The direct-touch panel. The first finger down is followed (multitouch
+/// protocol B); the panel's driver hands its slots out in rotation, so the
+/// finger followed is whichever slot carries it, not slot 0.
 struct Panel {
     dev: RawDevice,
     path: PathBuf,
     x_range: (i32, i32),
     y_range: (i32, i32),
     slots: usize,
-    slot: i32,
+    /// The slot the next axis events belong to (ABS_MT_SLOT).
+    slot: usize,
+    /// The slot of the finger being followed while one is down.
+    tracked: usize,
+    /// Whether each slot has a finger on it.
+    active: Vec<bool>,
+    /// The last position each slot reported.
+    positions: Vec<(i32, i32)>,
     down: bool,
     was_down: bool,
     raw: (i32, i32),
@@ -108,24 +117,56 @@ impl Panel {
             return Err(io::Error::last_os_error()).context("stamp touch events with the monotonic clock");
         }
         set_nonblocking(dev.as_raw_fd()).context("make touch non-blocking")?;
-        let mut panel =
-            Panel { dev, path, x_range, y_range, slots, slot: 0, down: false, was_down: false, raw: (0, 0), moved: false, dropped: false };
+        let mut panel = Panel {
+            dev,
+            path,
+            x_range,
+            y_range,
+            slots,
+            slot: 0,
+            tracked: 0,
+            active: vec![false; slots],
+            positions: vec![(0, 0); slots],
+            down: false,
+            was_down: false,
+            raw: (0, 0),
+            moved: false,
+            dropped: false,
+        };
         // The kernel drops a position equal to the one a slot already holds,
         // so a touch landing where the last one lifted carries no position;
         // start from what the panel holds now.
         panel.resync().context("read the touch state")?;
-        eprintln!("touch {:?}: x {:?} y {:?}, {slots} slots, slot 0 at {:?}", panel.dev.name().unwrap_or("?"), x_range, y_range, panel.raw);
+        eprintln!("touch {:?}: x {:?} y {:?}, {slots} slots, finger at {:?}", panel.dev.name().unwrap_or("?"), x_range, y_range, panel.raw);
         Ok(panel)
     }
 
-    /// Read the current slot and slot 0's finger back from the panel.
+    /// Read every slot's finger and position back from the panel.
     fn resync(&mut self) -> io::Result<()> {
-        self.slot = self.dev.get_abs_state()?[usize::from(AbsoluteAxisCode::ABS_MT_SLOT.0)].value;
-        self.down = slot0_value(&self.dev, AbsoluteAxisCode::ABS_MT_TRACKING_ID, self.slots)? >= 0;
-        self.raw = (
-            slot0_value(&self.dev, AbsoluteAxisCode::ABS_MT_POSITION_X, self.slots)?,
-            slot0_value(&self.dev, AbsoluteAxisCode::ABS_MT_POSITION_Y, self.slots)?,
-        );
+        let state = self.dev.get_abs_state()?;
+        let slot = state[usize::from(AbsoluteAxisCode::ABS_MT_SLOT.0)].value;
+        if slot >= 0 && (slot as usize) < self.slots {
+            self.slot = slot as usize;
+        }
+        let ids = slot_values(&self.dev, AbsoluteAxisCode::ABS_MT_TRACKING_ID, self.slots)?;
+        let xs = slot_values(&self.dev, AbsoluteAxisCode::ABS_MT_POSITION_X, self.slots)?;
+        let ys = slot_values(&self.dev, AbsoluteAxisCode::ABS_MT_POSITION_Y, self.slots)?;
+        for s in 0..self.slots {
+            self.active[s] = ids.get(s).copied().unwrap_or(-1) >= 0;
+            self.positions[s] = (xs.get(s).copied().unwrap_or(0), ys.get(s).copied().unwrap_or(0));
+        }
+        // Keep following the finger that is still down where it is one,
+        // otherwise follow the first finger on the panel, or none.
+        if !(self.down && self.active[self.tracked]) {
+            self.down = false;
+            if let Some(s) = self.active.iter().position(|a| *a) {
+                self.tracked = s;
+                self.down = true;
+            }
+        }
+        if self.down {
+            self.raw = self.positions[self.tracked];
+        }
         self.moved = true;
         Ok(())
     }
@@ -144,6 +185,16 @@ impl Panel {
                     if std::mem::take(&mut self.dropped) {
                         self.resync()?;
                     }
+                    // A finger lifted while another stayed on the panel:
+                    // keep following the one left.
+                    if !self.down {
+                        if let Some(s) = self.active.iter().position(|a| *a) {
+                            self.tracked = s;
+                            self.down = true;
+                            self.raw = self.positions[s];
+                            self.moved = true;
+                        }
+                    }
                     let time = e.as_ref().time;
                     let at = time.tv_sec as u64 * 1000 + time.tv_usec as u64 / 1000;
                     let span = |r: (i32, i32)| (r.1 - r.0).max(1) as f32;
@@ -159,15 +210,41 @@ impl Panel {
                     self.moved = false;
                 }
                 _ if self.dropped => {}
-                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_SLOT, v) => self.slot = v,
-                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_TRACKING_ID, v) if self.slot == 0 => self.down = v >= 0,
-                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_POSITION_X, v) if self.slot == 0 => {
-                    self.raw.0 = v;
-                    self.moved = true;
+                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_SLOT, v) => {
+                    if v >= 0 && (v as usize) < self.slots {
+                        self.slot = v as usize;
+                    }
                 }
-                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_POSITION_Y, v) if self.slot == 0 => {
-                    self.raw.1 = v;
-                    self.moved = true;
+                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_TRACKING_ID, v) => {
+                    let s = self.slot;
+                    if v >= 0 {
+                        self.active[s] = true;
+                        if !self.down {
+                            self.tracked = s;
+                            self.down = true;
+                            self.raw = self.positions[s];
+                            self.moved = true;
+                        }
+                    } else {
+                        self.active[s] = false;
+                        if self.down && s == self.tracked {
+                            self.down = false;
+                        }
+                    }
+                }
+                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_POSITION_X, v) => {
+                    self.positions[self.slot].0 = v;
+                    if self.down && self.slot == self.tracked {
+                        self.raw.0 = v;
+                        self.moved = true;
+                    }
+                }
+                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_POSITION_Y, v) => {
+                    self.positions[self.slot].1 = v;
+                    if self.down && self.slot == self.tracked {
+                        self.raw.1 = v;
+                        self.moved = true;
+                    }
                 }
                 _ => {}
             }

@@ -9,6 +9,12 @@ HAL，替换 recovery 服务，并加入 `skyward-system-init`、设备配置和
 本项目是非官方项目，与 vivo 没有隶属或授权关系。刷写 recovery 需要解锁
 bootloader，可能导致数据丢失或设备无法启动；请先备份，并自行承担风险。
 
+> **本仓库（分支 `pd2243-a14`）是 iQOO 11（PD2243）OriginOS 4 / Android 14 移植**
+>
+> 基于 [Type010/skyward-vivo](https://github.com/Type010/skyward-vivo) `v2.1` 源码，
+> 把原版 Android 16 适配移到 14.1.14.6（模块/触摸/解密/USB/WiFi 修复）。
+> 详见 **[README-PD2243.md](README-PD2243.md)** 与 [docs/移植日志.md](docs/移植日志.md)。
+
 ## 当前适配
 
 | 设备 | 型号 | 平台 | 屏幕 | 分区 | 测试原厂版本 |

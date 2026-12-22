@@ -366,7 +366,17 @@ fn one<'a>(phone: &Phone, what: &str, candidates: Vec<&'a Program>) -> Result<Op
         match running[..] {
             [] => continue,
             [program] => return Ok(Some(program)),
-            _ => bail!("the phone runs more than one program for {what}: {}", running.iter().map(|p| p.path.as_str()).collect::<Vec<_>>().join(", ")),
+            _ => {
+                // A hardware service is the one named by the phone's own
+                // hardware partitions; a program on the system partition
+                // that merely shares the name (such as gatekeeperd beside
+                // the vendor gatekeeper HAL) is not the one that serves it.
+                let hardware: Vec<&Program> = running.iter().copied().filter(|p| p.script.starts_with("/vendor/") || p.script.starts_with("/odm/")).collect();
+                if let [program] = hardware[..] {
+                    return Ok(Some(program));
+                }
+                bail!("the phone runs more than one program for {what}: {}", running.iter().map(|p| p.path.as_str()).collect::<Vec<_>>().join(", "))
+            }
         }
     }
     Ok(None)

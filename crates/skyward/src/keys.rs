@@ -61,7 +61,11 @@ fn read(slot: skyward_vab::Slot, libraries: Option<&Path>) -> Result<Phone> {
     for name in PARTITIONS {
         let named = format!("{name}{}", slot.suffix());
         let partition = mounted.iter().find(|m| m.partition == named).with_context(|| format!("{named} is not mounted"))?;
-        partitions.push(Partition::mounted(name, &partition.mount_point));
+        // On this Android 14 firmware the system partition is a legacy
+        // system-as-root image: its filesystem root sits at the mount
+        // point and the whole of /system under a `system` folder inside.
+        let at = if name == "system" { partition.mount_point.join("system") } else { partition.mount_point.clone() };
+        partitions.push(Partition::mounted(name, &at));
     }
     Phone::read(partitions, properties, libraries)
 }

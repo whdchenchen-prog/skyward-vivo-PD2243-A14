@@ -88,8 +88,24 @@ fn look(name: &str, bin: &Path, system_bin: &Path) -> Result<Tool, Missing> {
 impl Tool {
     /// Run the program with `args` and give how it ended.
     pub fn run(&self, args: &[String]) -> Result<Ran> {
-        let mut command = std::process::Command::new(&self.program);
-        command.args(args);
+        // A program of the installed system names the loader /system/bin/
+        // linker64, which in a recovery is the recovery's own and does not
+        // agree with the installed system's bionic; the installed system's
+        // loader is linked at /system/bin/bootstrap/linker64 for it, so
+        // hand the program to that one.
+        const SYSTEM_LOADER: &str = "/system/bin/bootstrap/linker64";
+        let mut command = match self.libraries.is_empty() || !Path::new(SYSTEM_LOADER).is_file() {
+            true => {
+                let mut c = std::process::Command::new(&self.program);
+                c.args(args);
+                c
+            }
+            false => {
+                let mut c = std::process::Command::new(SYSTEM_LOADER);
+                c.arg(&self.program).args(args);
+                c
+            }
+        };
         if !self.libraries.is_empty() {
             command.env("LD_LIBRARY_PATH", self.libraries.join(":"));
         }
