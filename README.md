@@ -19,6 +19,7 @@ bootloader，可能导致数据丢失或设备无法启动；请先备份，并�
 
 | 设备 | 型号 | 平台 | 屏幕 | 分区 | 测试原厂版本 |
 | --- | --- | --- | --- | --- | --- |
+| **vivo iQOO 11（本分支移植）** | V2243A | SM8550 | 1440x3200 | A/B + dynamic + 独立 recovery | PD2243_A_14.1.14.6.W10（OriginOS 4 / Android 14） |
 | vivo iQOO 11 Pro | V2254A | SM8550 | 1440x3200 | A/B + dynamic | PD2254_A_16.3.12.2.W10.V000L1 |
 | vivo iQOO 11S | V2304A | SM8550 | 1440x3200 | A/B + dynamic | PD2304_A_16.3.13.5.W10.V000L1 |
 | vivo iQOO 11 | V2243A | SM8550 | 1440x3200 | A/B + dynamic | PD2243_A_16.3.13.1.W10.V000L1 |
